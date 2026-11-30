@@ -202,6 +202,23 @@ We recommend using a separate instance from the one running Chia and CADT API se
 
 Start by installing MySQL on the instance or using a cloud MySL appliance like Amazon RDS.
 
+Text fields must support Unicode. Create separate V1 and V2 mirror databases
+with the `utf8mb4` character set rather than relying on the server default:
+
+```sql
+CREATE DATABASE cadt_mirror_v1 CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE DATABASE cadt_mirror_v2 CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+```
+
+CADT checks the database default and existing text-column encodings alongside
+startup and reconnect backfills, without waiting for the diagnostic to finish.
+It logs a warning for encodings other than
+`utf8mb4`, or if the check cannot complete, and continues normal operation.
+The check does not change the schema or repair data. Changing a database's default
+does not convert existing columns or restore characters already replaced with `?`.
+Collation controls comparisons and sorting; this check does not require a specific
+`utf8mb4` collation.
+
 You will need to point the CADT API server to mirror the database to the mySQL server DB. You can do this by changing the configuration file for the CADT API server. More information about configuration variables can be found at [https://github.com/Chia-Network/cadt#configuration](https://github.com/Chia-Network/cadt#configuration)
 
 Once the CADT API server has been restarted, confirm the mirror process is working by checking the output of the CADT API server, as well as checking to see if the mirror DB server is receiving data.

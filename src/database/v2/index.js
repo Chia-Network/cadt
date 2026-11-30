@@ -14,6 +14,7 @@ import dotenv from 'dotenv';
 import { installSqlitePragmas } from '../sqlite-pragmas.js';
 import { matchingUpdatedAtAttr, isMirrorInSync } from '../mirror-sync-gate.js';
 import { hasMissingMirrorOwners } from './mirror-ownership.js';
+import { warnOnMirrorEncoding } from '../mirror-encoding.js';
 dotenv.config({ quiet: true });
 
 // possible values: local, test
@@ -533,6 +534,8 @@ export const backfillMirrorV2 = async () => {
 
 const runBackfillMirrorV2 = async () => {
   loggerV2.info('[v2]: Starting MySQL mirror backfill from SQLite...');
+  // Diagnostic metadata must not delay startup or reconnect recovery.
+  void warnOnMirrorEncoding(sequelizeV2Mirror, loggerV2, '[v2]: ');
 
   try {
     // Dynamic import to avoid circular dependency

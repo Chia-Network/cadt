@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import mysql from 'mysql2/promise';
 import { Sequelize } from 'sequelize';
+import { warnOnMirrorEncoding } from '../../src/database/mirror-encoding.js';
 import { migrations as v1Migrations } from '../../src/database/migrations/index.js';
 import { migrations as v2Migrations } from '../../src/database/v2/migrations/index.js';
 
@@ -112,6 +113,62 @@ describe('Mirror field capacity on strict MySQL/MariaDB', function () {
       if (created) await admin.query(`DROP DATABASE \`${database}\``);
     } finally {
       if (admin) await admin.end();
+    }
+  });
+
+  it('detects legacy text columns without changing data and is quiet after conversion', async function () {
+    await query(
+      'CREATE TABLE encoding_probe (id INT PRIMARY KEY, value VARCHAR(255), binary_value BLOB) ENGINE=InnoDB DEFAULT CHARSET=latin1 COLLATE=latin1_bin',
+    );
+    try {
+      await query('INSERT INTO encoding_probe (id, value) VALUES (1, ?)', [
+        'café',
+      ]);
+      const before = await schema('encoding_probe');
+      const saved = await rows('encoding_probe');
+      const warnings = [];
+      const log = { warn: (message) => warnings.push(message) };
+      await warnOnMirrorEncoding(sequelize, log);
+      expect(warnings).to.have.length(1);
+      expect(warnings[0]).to.include('encoding_probe.value (latin1)');
+      expect(warnings[0]).not.to.include('binary_value');
+      expect(await schema('encoding_probe')).to.equal(before);
+      expect(await rows('encoding_probe')).to.deep.equal(saved);
+
+      await query(
+        'ALTER TABLE encoding_probe CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci',
+      );
+      warnings.length = 0;
+      await warnOnMirrorEncoding(sequelize, log);
+      expect(warnings).to.have.length(0);
+      const text = '森林 한국어 Русский 🌲';
+      await query('INSERT INTO encoding_probe (id, value) VALUES (2, ?)', [
+        text,
+      ]);
+      expect((await rows('encoding_probe'))[1].value).to.equal(text);
+    } finally {
+      await queryInterface.dropTable('encoding_probe');
+    }
+  });
+
+  it('warns for a legacy database default even when its text columns are utf8mb4', async function () {
+    await query(`ALTER DATABASE \`${database}\` CHARACTER SET latin1`);
+    try {
+      await query(
+        'CREATE TABLE encoding_probe (id INT PRIMARY KEY, value VARCHAR(255)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+      );
+      const warnings = [];
+      await warnOnMirrorEncoding(sequelize, {
+        warn: (message) => warnings.push(message),
+      });
+      expect(warnings).to.have.length(1);
+      expect(warnings[0]).to.include('database default is latin1');
+      expect(warnings[0]).not.to.include('text columns use other encodings');
+    } finally {
+      await queryInterface.dropTable('encoding_probe');
+      await query(
+        `ALTER DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+      );
     }
   });
 
