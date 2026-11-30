@@ -37,6 +37,8 @@ import AddDataModelVersionStoreToOrganizationTable from './20241211153456-add-da
 import AddAuditSyncIndexes from './20260301120000-add-audit-sync-indexes.js';
 import AddAuditListIndex from './20260615120000-add-audit-list-index.js';
 
+import WidenLocationGeographicIdentifier from './20261130120000-widen-location-geographic-identifier.js';
+
 export const migrations = [
   {
     migration: CreateProjectsTable,
@@ -193,5 +195,9 @@ export const migrations = [
   {
     migration: AddAuditListIndex,
     name: '20260615120000-add-audit-list-index',
+  },
+  {
+    migration: WidenLocationGeographicIdentifier,
+    name: '20261130120000-widen-location-geographic-identifier',
   },
 ];
