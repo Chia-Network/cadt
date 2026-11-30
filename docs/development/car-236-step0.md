@@ -6,19 +6,23 @@ The registered `20261123120000-widen-project-fields-v2` migration widens
 SQLite source schemas and V1/API validation are unchanged. Historical migrations
 are unchanged, so the new migration runs on both existing and fresh installations.
 
-Only the VARCHAR length changes. Existing rows, full indexes, column charset,
-collation, nullability, defaults and comments are retained. Wider VARCHAR and
+The three VARCHAR lengths change. Existing rows, column charset, collation,
+nullability, defaults and comments are retained. Full indexes are preserved on
+the standard mirror schema. Wider VARCHAR and
 TEXT/MEDIUMTEXT/LONGTEXT columns are left intact. Other custom types require manual
 schema review and fail explicitly. `down` is deliberately a no-op: rolling back
 application code must not narrow columns containing values longer than 255.
 All three definitions are validated before one ALTER TABLE changes the required
 columns together; one unsafe field leaves the entire table unchanged.
 
-Widening uses `ALGORITHM=INPLACE` with no COPY fallback. MariaDB can silently
-convert oversized unique BTREE indexes to HASH during a COPY; this migration
-rejects that path. Even safe configurations that require COPY (for example,
-latin1 VARCHAR(255) to VARCHAR(500), changing the byte-length prefix) fail intact
-and require manual review. The normal utf8mb4/DYNAMIC schema is tested.
+Widening first tries `ALGORITHM=INPLACE`. If the server returns
+`ER_ALTER_OPERATION_NOT_SUPPORTED_REASON`, it retries the same ALTER once with
+`ALGORITHM=COPY`. This supports Latin1 VARCHAR(255) widening, which changes the
+byte-length prefix on MariaDB. Other errors are not retried; a failed COPY is
+reported with its original cause. COPY rebuilds the table and can block writes.
+It retains the existing encoding and does not repair previously replaced text.
+MariaDB may convert oversized custom unique BTREE indexes to HASH during COPY;
+the migration accepts the server's index handling.
 
 ## Verification
 
@@ -55,7 +59,7 @@ Intended red evidence preceded implementation: the old mirror model declared
 255, and real strict-mode inserts rejected 256/500-character names with
 `ER_DATA_TOO_LONG` while retaining the existing row. A later failing test exposed
 MariaDB's silent unique BTREE-to-HASH conversion and led to the INPLACE-only
-guard. One database invocation failed before tests with `ECONNREFUSED` while
+guard, superseded by the COPY fallback described above. One database invocation failed before tests with `ECONNREFUSED` while
 Docker was closed; the restarted server passed. Complete logs and exit statuses
 are retained under `/private/tmp/car236-step0/`. Lint, formatting, JSON/YAML,
 emitted CI grant, workflow step order, shell syntax and whitespace checks passed.
@@ -83,9 +87,13 @@ remain unexecuted.
 
 ## Deployment and recovery limits
 
-Read-only inspection of the intended target found utf8mb4, InnoDB DYNAMIC and
-16 KB pages; each full 768-character index can use its 3,072-byte key limit.
-Current mirrored maxima were 181 sector / 178 type characters. The complete
+Earlier read-only inspection of the testneta target found utf8mb4, InnoDB DYNAMIC
+and 16 KB pages; each full 768-character index can use its 3,072-byte key limit.
+The mainnet target instead uses MariaDB 10.6.22 with Latin1/DYNAMIC project
+columns. Its VARCHAR(255) widening requires COPY; this failure and recovery are
+covered by the native migration tests.
+At the earlier testneta inspection, mirrored maxima were 181 sector / 178 type
+characters. The complete
 distinct bundled selections serialize to 581 / 508 characters respectively.
 These observations support this pragmatic stopgap, not a full input-parity claim.
 Arrays have no item-count limit and permit duplicates; JSON requests allow 5 MiB,
@@ -96,7 +104,8 @@ input cap, deduplication or truncation is added.
 Before deployment, verify `SHOW CREATE TABLE project`, `SHOW INDEX FROM project`,
 actual source values and remaining constraints. Additional indexed columns or
 other engine/page configurations can make widening fail. An ALTER error must be
-investigated without silently changing indexes, charset or row format.
+investigated before retrying manually. This migration does not request charset
+or row-format changes.
 
 After startup, verify the column and full indexes directly; existing setup error
 handling can report readiness after a migration failure. This step does not fix

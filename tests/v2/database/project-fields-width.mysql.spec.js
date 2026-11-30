@@ -37,7 +37,7 @@ const widenedSchema = (definition) =>
 // collation still identifies the charset; retain all effective attributes.
 const comparableSchema = (definition) =>
   definition.replace(
-    /^([ \t]*`project_(?:name|sector|type)` varchar\(\d+\)) CHARACTER SET utf8mb4(?= COLLATE utf8mb4_)/gm,
+    /^([ \t]*`project_(?:name|sector|type)` varchar\(\d+\)) CHARACTER SET (utf8mb4|latin1)(?= COLLATE \2_)/gm,
     '$1',
   );
 
@@ -308,16 +308,26 @@ describe('V2 project fields migration on strict MySQL/MariaDB', function () {
     });
   }
 
-  it('refuses COPY fallback that would silently convert a unique BTREE index to HASH', async function () {
+  it('preserves custom composite uniqueness or reports the engine index limit', async function () {
     await query(
       "ALTER TABLE project ROW_FORMAT=DYNAMIC, ADD COLUMN index_padding VARCHAR(500) NOT NULL DEFAULT 'padding'",
     );
     await query(
       'CREATE UNIQUE INDEX project_sector_with_padding ON project (project_sector, index_padding)',
     );
-    await insert('retained', { project_sector: 'Retained after failed ALTER' });
-    await assertAlterFailure(
-      isMariaDb ? 'ER_ALTER_OPERATION_NOT_SUPPORTED_REASON' : 'ER_TOO_LONG_KEY',
+    await insert('retained', { project_sector: 'Retained through widening' });
+    if (!isMariaDb) {
+      await assertAlterFailure('ER_TOO_LONG_KEY');
+      return;
+    }
+    await up();
+    expect(await fieldValue('retained', 'project_sector')).to.equal(
+      'Retained through widening',
+    );
+    await assert.rejects(
+      () =>
+        insert('duplicate', { project_sector: 'Retained through widening' }),
+      (error) => error.original?.code === 'ER_DUP_ENTRY',
     );
   });
 
@@ -334,11 +344,27 @@ describe('V2 project fields migration on strict MySQL/MariaDB', function () {
     );
   });
 
-  it('leaves a safe but COPY-required latin1 schema intact for manual review', async function () {
+  it('widens a COPY-required latin1 table, retaining rows, column attributes and full indexes', async function () {
     await query(
-      'ALTER TABLE project MODIFY COLUMN project_type VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL',
+      'ALTER TABLE project CONVERT TO CHARACTER SET latin1 COLLATE latin1_bin',
     );
-    await insert('latin1', { project_type: 'Retained after COPY rejection' });
-    await assertAlterFailure('ER_ALTER_OPERATION_NOT_SUPPORTED_REASON');
+    await insert('latin1', { project_name: 'São Paulo - café' });
+    const before = await schema();
+    const oldRows = await query('SELECT * FROM project');
+    const oldIndexes = await indexes();
+    await up();
+    expect(comparableSchema(await schema())).to.equal(
+      comparableSchema(widenedSchema(before)),
+    );
+    expect(await query('SELECT * FROM project')).to.deep.equal(oldRows);
+    expect(await indexes()).to.deep.equal(oldIndexes);
+    for (const { column, length } of fields) {
+      const value = 'é'.repeat(length);
+      await insert(column, { [column]: value });
+      expect(await fieldValue(column, column)).to.equal(value);
+    }
+    const widened = await schema();
+    await up();
+    expect(await schema()).to.equal(widened);
   });
 });
