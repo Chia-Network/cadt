@@ -7,6 +7,8 @@ import { Unit } from '../units';
 
 import ModelTypes from './labels.modeltypes.js';
 import { LabelMirror } from './labels.model.mirror';
+import { UnitMirror } from '../units/units.model.mirror';
+import { LabelUnitMirror } from '../labelUnits/labelUnits.model.mirror';
 
 class Label extends Model {
   static associate() {
@@ -32,9 +34,15 @@ class Label extends Model {
         foreignKey: 'warehouseProjectId',
       });
 
-      LabelMirror.belongsToMany(Unit, {
+      // Associate mirror-to-mirror through the existing LabelUnitMirror
+      // model. Pointing at the SQLite Unit model with a string `through`
+      // made Sequelize add phantom attributes (labelId on LabelMirror,
+      // unitWarehouseUnitId on LabelUnitMirror) that the mirror tables
+      // don't have, so the backfill of both tables failed (CAR-237).
+      LabelMirror.belongsToMany(UnitMirror, {
         foreignKey: 'labelId',
-        through: 'label_unit',
+        otherKey: 'warehouseUnitId',
+        through: LabelUnitMirror,
         as: 'unit',
       });
     }
