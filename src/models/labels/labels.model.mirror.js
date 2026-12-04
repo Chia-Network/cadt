@@ -11,7 +11,6 @@ initMirrorModel(() => {
   LabelMirror.init(ModelTypes, {
     sequelize: sequelizeMirror,
     modelName: 'label',
-    foreignKey: 'labelId',
     timestamps: true,
     timezone: '+00:00',
     define: {

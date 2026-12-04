@@ -11,6 +11,8 @@ import {
 } from '../../database';
 import { Label, Issuance, Staging, Organization } from '../../models';
 import { UnitMirror } from './units.model.mirror';
+import { LabelMirror } from '../labels/labels.model.mirror';
+import { LabelUnitMirror } from '../labelUnits/labelUnits.model.mirror';
 import ModelTypes from './units.modeltypes.js';
 
 import {
@@ -64,9 +66,11 @@ class Unit extends Model {
       });
 
       // https://gist.github.com/elliette/20ddc4e827efd9d62bc98752e7a62610#some-important-addendums
-      UnitMirror.belongsToMany(Label, {
+      // Mirror-to-mirror, see the matching note in labels.model.js.
+      UnitMirror.belongsToMany(LabelMirror, {
         foreignKey: 'warehouseUnitId',
-        through: 'label_unit',
+        otherKey: 'labelId',
+        through: LabelUnitMirror,
         as: 'labels',
       });
     }
