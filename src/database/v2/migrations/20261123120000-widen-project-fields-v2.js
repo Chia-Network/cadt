@@ -37,17 +37,25 @@ export default {
 
     // Validate every field before issuing one ALTER: an unsafe later field must
     // not leave earlier fields widened on an otherwise failed migration.
-    // INPLACE prevents a COPY fallback that can silently turn an oversized
-    // MariaDB unique BTREE index into HASH. Copy-required schemas need review.
-    try {
-      await queryInterface.sequelize.query(
-        `ALTER TABLE \`project\` ${clauses.join(', ')}, ALGORITHM=INPLACE`,
-      );
-    } catch (error) {
-      throw new Error(
-        `Unable to widen project fields with ALGORITHM=INPLACE; manual schema review is required: ${error.message}`,
-        { cause: error },
-      );
+    // Latin1 VARCHAR(255) widening changes the length prefix and requires COPY
+    // on MariaDB. Retry only when the server explicitly rejects INPLACE.
+    for (const algorithm of ['INPLACE', 'COPY']) {
+      try {
+        await queryInterface.sequelize.query(
+          `ALTER TABLE \`project\` ${clauses.join(', ')}, ALGORITHM=${algorithm}`,
+        );
+        return;
+      } catch (error) {
+        if (
+          algorithm === 'INPLACE' &&
+          error.original?.code === 'ER_ALTER_OPERATION_NOT_SUPPORTED_REASON'
+        )
+          continue;
+        throw new Error(
+          `Unable to widen project fields with ALGORITHM=${algorithm}; manual schema review is required: ${error.message}`,
+          { cause: error },
+        );
+      }
     }
   },
 

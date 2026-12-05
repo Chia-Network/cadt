@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { Sequelize } from 'sequelize';
 
 import { migrations } from '../../../src/database/v2/migrations/index.js';
@@ -63,5 +65,64 @@ describe('V2 project mirror field widths', function () {
     } finally {
       await sequelize.close();
     }
+  });
+});
+
+describe('V2 project field widening error handling', function () {
+  const entry = migrations.find(({ name }) => name === migrationName);
+  const setup = () => {
+    const query = sinon.stub();
+    query.onFirstCall().resolves([
+      [
+        {
+          'Create Table':
+            'CREATE TABLE `project` (\n  `project_name` varchar(255) NOT NULL,\n  `project_sector` varchar(255),\n  `project_type` varchar(255)\n)',
+        },
+      ],
+    ]);
+    return {
+      query,
+      queryInterface: { sequelize: { getDialect: () => 'mysql', query } },
+    };
+  };
+
+  for (const code of [
+    'ER_TABLEACCESS_DENIED_ERROR',
+    'ECONNRESET',
+    'ER_TOO_LONG_KEY',
+  ]) {
+    it(`does not retry ${code} with COPY`, async function () {
+      const { query, queryInterface } = setup();
+      const failure = Object.assign(new Error(code), { original: { code } });
+      query.onSecondCall().rejects(failure);
+      await assert.rejects(
+        () => entry.migration.up(queryInterface),
+        (error) => error.cause === failure,
+      );
+      expect(query.callCount).to.equal(2);
+    });
+  }
+
+  it('reports a failed COPY attempt without further retries', async function () {
+    const { query, queryInterface } = setup();
+    query.onSecondCall().rejects(
+      Object.assign(new Error('Try ALGORITHM=COPY'), {
+        original: { code: 'ER_ALTER_OPERATION_NOT_SUPPORTED_REASON' },
+      }),
+    );
+    const failure = Object.assign(new Error('COPY failed'), {
+      original: { code: 'ER_ALTER_OPERATION_NOT_SUPPORTED_REASON' },
+    });
+    query.onThirdCall().rejects(failure);
+    await assert.rejects(
+      () => entry.migration.up(queryInterface),
+      (error) =>
+        error.cause === failure && /ALGORITHM=COPY/.test(error.message),
+    );
+    expect(query.callCount).to.equal(3);
+    expect(query.secondCall.args[0]).to.match(/ALGORITHM=INPLACE$/);
+    expect(query.thirdCall.args[0]).to.equal(
+      query.secondCall.args[0].replace('ALGORITHM=INPLACE', 'ALGORITHM=COPY'),
+    );
   });
 });
