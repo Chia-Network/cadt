@@ -15,6 +15,7 @@ import {
   __setMysqlConfiguredForReconnectForTests,
   __resetMirrorAuthStateForTests,
 } from '../../src/database/index.js';
+import { logger } from '../../src/config/logger.js';
 import { ProjectMirror } from '../../src/models/projects/projects.model.mirror.js';
 
 /**
@@ -177,28 +178,65 @@ describe('Mirror Reconnect and Orphan Sweep (V1)', function () {
         false,
       );
 
-      // Call 2: reconnects, triggers backfill, runs callback. Backfill
-      // covers all V1 mirror tables and can take a moment with other test
-      // data in the source DB - poll until both the callback fires and the
-      // recovered row is visible in the mirror.
-      let cb2Ran = false;
-      await safeMirrorDbHandler(async () => {
-        cb2Ran = true;
+      // Hold the MySQL-only advisory while real SQLite catch-up continues.
+      const originalQuery = sequelizeMirror.query.bind(sequelizeMirror);
+      let releaseCheck;
+      const pendingCheck = new Promise((resolve) => {
+        releaseCheck = resolve;
       });
+      sinon
+        .stub(sequelizeMirror, 'getDialect')
+        .callThrough()
+        .onFirstCall()
+        .returns('mysql');
+      sinon
+        .stub(sequelizeMirror, 'getDatabaseName')
+        .returns('reconnect_mirror');
+      sinon.stub(sequelizeMirror, 'query').callsFake((sql, options) => {
+        if (
+          typeof sql === 'string' &&
+          sql.includes('information_schema.SCHEMATA')
+        )
+          return pendingCheck;
+        if (
+          typeof sql === 'string' &&
+          sql.includes('information_schema.COLUMNS')
+        )
+          return Promise.resolve([]);
+        return originalQuery(sql, options);
+      });
+      const encodingWarning = sinon.spy(logger, 'warn');
 
-      const deadline = Date.now() + 15000;
-      let mirrorAfter = null;
-      while (Date.now() < deadline) {
-        mirrorAfter = await ProjectMirror.findOne({
-          where: { warehouseProjectId: id },
+      try {
+        // Call 2: reconnects, triggers backfill, runs callback. Backfill
+        // covers all V1 mirror tables and can take a moment with other test
+        // data in the source DB - poll until both the callback fires and the
+        // recovered row is visible in the mirror.
+        let cb2Ran = false;
+        await safeMirrorDbHandler(async () => {
+          cb2Ran = true;
         });
-        if (cb2Ran && mirrorAfter) break;
-        await new Promise((r) => setTimeout(r, 100));
-      }
 
-      expect(cb2Ran, 'callback must run after reconnect').to.equal(true);
-      expect(mirrorAfter, 'reconnect backfill must recover missing row').to.not
-        .be.null;
+        const deadline = Date.now() + 15000;
+        let mirrorAfter = null;
+        while (Date.now() < deadline) {
+          mirrorAfter = await ProjectMirror.findOne({
+            where: { warehouseProjectId: id },
+          });
+          if (cb2Ran && mirrorAfter) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+
+        expect(cb2Ran, 'callback must run after reconnect').to.equal(true);
+        expect(mirrorAfter, 'reconnect backfill must recover missing row').to
+          .not.be.null;
+      } finally {
+        releaseCheck([{ charset: 'latin1' }]);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(encodingWarning.calledWithMatch('should use utf8mb4')).to.equal(
+        true,
+      );
     });
 
     // Placed last in this block because it intentionally leaves

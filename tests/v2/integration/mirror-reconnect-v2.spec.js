@@ -17,7 +17,6 @@ import {
 } from '../../../src/database/v2/index.js';
 import { loggerV2 } from '../../../src/config/logger.js';
 import {
-  ProgramV2,
   ProgramV2Mirror,
   OrganizationsV2Mirror,
 } from '../../../src/models/v2/index.js';
@@ -211,29 +210,66 @@ describe('Mirror Reconnect and Orphan Sweep (V2)', function () {
         false,
       );
 
-      // Call 2: authenticate succeeds -> detects reconnect, runs backfill,
-      // then runs callback on a caught-up mirror. Backfill covers all 23
-      // mirror tables and can take a couple of seconds when other tests
-      // have left data in source tables, so poll until both the callback
-      // runs and the backfill-restored row is visible in the mirror.
-      let cb2Ran = false;
-      await safeMirrorDbHandlerV2(async () => {
-        cb2Ran = true;
+      // Hold the MySQL-only advisory while real SQLite catch-up continues.
+      const originalQuery = sequelizeV2Mirror.query.bind(sequelizeV2Mirror);
+      let releaseCheck;
+      const pendingCheck = new Promise((resolve) => {
+        releaseCheck = resolve;
       });
+      sinon
+        .stub(sequelizeV2Mirror, 'getDialect')
+        .callThrough()
+        .onFirstCall()
+        .returns('mysql');
+      sinon
+        .stub(sequelizeV2Mirror, 'getDatabaseName')
+        .returns('reconnect_mirror');
+      sinon.stub(sequelizeV2Mirror, 'query').callsFake((sql, options) => {
+        if (
+          typeof sql === 'string' &&
+          sql.includes('information_schema.SCHEMATA')
+        )
+          return pendingCheck;
+        if (
+          typeof sql === 'string' &&
+          sql.includes('information_schema.COLUMNS')
+        )
+          return Promise.resolve([]);
+        return originalQuery(sql, options);
+      });
+      const encodingWarning = sinon.spy(loggerV2, 'warn');
 
-      const deadline = Date.now() + 15000;
-      let mirrorAfter = null;
-      while (Date.now() < deadline) {
-        mirrorAfter = await OrganizationsV2Mirror.findOne({
-          where: { org_uid: orgUid },
+      try {
+        // Call 2: authenticate succeeds -> detects reconnect, runs backfill,
+        // then runs callback on a caught-up mirror. Backfill covers all 23
+        // mirror tables and can take a couple of seconds when other tests
+        // have left data in source tables, so poll until both the callback
+        // runs and the backfill-restored row is visible in the mirror.
+        let cb2Ran = false;
+        await safeMirrorDbHandlerV2(async () => {
+          cb2Ran = true;
         });
-        if (cb2Ran && mirrorAfter) break;
-        await new Promise((r) => setTimeout(r, 100));
-      }
 
-      expect(cb2Ran, 'callback must run after reconnect').to.equal(true);
-      expect(mirrorAfter, 'reconnect backfill must recover missing row').to.not
-        .be.null;
+        const deadline = Date.now() + 15000;
+        let mirrorAfter = null;
+        while (Date.now() < deadline) {
+          mirrorAfter = await OrganizationsV2Mirror.findOne({
+            where: { org_uid: orgUid },
+          });
+          if (cb2Ran && mirrorAfter) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+
+        expect(cb2Ran, 'callback must run after reconnect').to.equal(true);
+        expect(mirrorAfter, 'reconnect backfill must recover missing row').to
+          .not.be.null;
+      } finally {
+        releaseCheck([{ charset: 'latin1' }]);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(encodingWarning.calledWithMatch('should use utf8mb4')).to.equal(
+        true,
+      );
     });
 
     it('should not trigger backfill on a successful authenticate with no prior failure', async function () {
@@ -255,8 +291,10 @@ describe('Mirror Reconnect and Orphan Sweep (V2)', function () {
       // Give any mis-triggered reconnect backfill time to log
       await new Promise((r) => setTimeout(r, 100));
 
-      expect(cbRan, 'callback must run on steady-state connected handler').to
-        .equal(true);
+      expect(
+        cbRan,
+        'callback must run on steady-state connected handler',
+      ).to.equal(true);
 
       const reconnectLogged = loggerSpy
         .getCalls()
